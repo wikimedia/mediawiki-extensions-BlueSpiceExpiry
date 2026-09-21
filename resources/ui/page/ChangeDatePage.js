@@ -8,7 +8,8 @@ OO.inheritClass( bs.expiry.ui.ChangeDatePage, OOJSPlus.ui.booklet.DialogBookletP
 
 bs.expiry.ui.ChangeDatePage.prototype.getItems = function () {
 	this.datePicker = new OOJSPlus.ui.widget.DateInputWidget( {
-		required: true
+		required: true,
+		placeholder: true
 	} );
 	this.datePicker.$element.css( 'width', '250px' );
 
