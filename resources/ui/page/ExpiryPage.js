@@ -10,7 +10,8 @@ OO.inheritClass( bs.expiry.ui.ExpiryPage, OOJSPlus.ui.booklet.DialogBookletPage 
 
 bs.expiry.ui.ExpiryPage.prototype.getItems = function () {
 	this.datePicker = new OOJSPlus.ui.widget.DateInputWidget( {
-		required: true
+		required: true,
+		placeholder: true
 	} );
 	this.datePicker.$element.css( 'width', '250px' );
 	this.comment = new OO.ui.MultilineTextInputWidget();
