@@ -70,5 +70,6 @@
 	"log-description-bs-expiry": "Dnevnik dejanj v zvezi s pretekom strani",
 	"logentry-bs-expiry-expired": "Stran $3 je pretekla",
 	"logentry-bs-expiry-change-date": "$1 je {{GENDER:$2|spremenil|spremenila|spremenil_a}} datum preteka strani $3",
-	"logentry-bs-expiry-delete": "$1 je {{GENDER:$2|izbrisal|izbrisala|izbrisal_a}} datum preteka strani $3"
+	"logentry-bs-expiry-delete": "$1 je {{GENDER:$2|izbrisal|izbrisala|izbrisal_a}} datum preteka strani $3",
+	"bs-expiry-event-today-desc": "Stran preteče danes"
 }
