@@ -38,6 +38,13 @@ class ApiExpiryTasks extends BSApiTasksBase {
 			? (int)$oTaskData->articleId
 			: 0;
 
+		$title = $iArticleId ? Title::newFromID( $iArticleId ) : null;
+		if ( !$title || !$this->userCanOnTitle( $title, [] ) ) {
+			$oResult->message = $oResult->errors[]
+				= wfMessage( 'bs-expiry-unknown-page-msg' )->text();
+			return $oResult;
+		}
+
 		$aExpiry = \BlueSpice\Expiry\Extension::getExpiryForPage( $iArticleId, false );
 
 		if ( !$aExpiry ) {
@@ -76,18 +83,17 @@ class ApiExpiryTasks extends BSApiTasksBase {
 			return $oResult;
 		}
 
-		$dbw = $this->services->getDBLoadBalancer()->getConnection( DB_PRIMARY );
-		$res = $dbw->update(
-			'bs_expiry',
-			[ 'exp_date' => $date->format( 'Y-m-d' ) ],
-			[ 'exp_id IN (' . $dbw->makeList( $expiryIds ) . ')' ],
-			__METHOD__
-		);
+		if ( empty( $expiryIds ) ) {
+			$oResult->message = $oResult->errors[]
+				= wfMessage( 'bs-expiry-unknown-page-msg' )->text();
+			return $oResult;
+		}
 
-		$updated = $this->getDB()->select(
+		$dbw = $this->services->getDBLoadBalancer()->getConnection( DB_PRIMARY );
+		$rows = $dbw->select(
 			[ 'p' => 'page', 'exp' => 'bs_expiry' ],
-			[ 'p.page_title', 'p.page_namespace' ],
-			[ 'exp_id IN (' . $dbw->makeList( $expiryIds ) . ')' ],
+			[ 'exp.exp_id', 'p.page_id', 'p.page_title', 'p.page_namespace' ],
+			[ 'exp.exp_id' => $expiryIds ],
 			__METHOD__,
 			[],
 			[
@@ -96,8 +102,30 @@ class ApiExpiryTasks extends BSApiTasksBase {
 				]
 			]
 		);
-		foreach ( $updated as $row ) {
+		$titles = [];
+		$allowedIds = [];
+		foreach ( $rows as $row ) {
 			$title = $this->services->getTitleFactory()->newFromRow( $row );
+			if ( !$this->userCanOnTitle( $title, [ 'expirearticle' ] ) ) {
+				$this->dieWithPermissionError();
+			}
+			$titles[] = $title;
+			$allowedIds[] = (int)$row->exp_id;
+		}
+		if ( empty( $allowedIds ) ) {
+			$oResult->message = $oResult->errors[]
+				= wfMessage( 'bs-expiry-unknown-page-msg' )->text();
+			return $oResult;
+		}
+
+		$res = $dbw->update(
+			'bs_expiry',
+			[ 'exp_date' => $date->format( 'Y-m-d' ) ],
+			[ 'exp_id' => $allowedIds ],
+			__METHOD__
+		);
+
+		foreach ( $titles as $title ) {
 			$this->updateCache( $title, $this->getUser() );
 			$this->specialLogLogger->log(
 				$this->getUser(),
@@ -168,6 +196,9 @@ class ApiExpiryTasks extends BSApiTasksBase {
 				wfMessage( 'bs-expiry-unknown-page-msg' )->text();
 			return $oResult;
 		}
+		if ( !$this->userCanOnTitle( $oTitle, [ 'expirearticle' ] ) ) {
+			$this->dieWithPermissionError();
+		}
 
 		$dateRaw = $oTaskData->date;
 		if ( is_int( $dateRaw ) ) {
@@ -181,6 +212,22 @@ class ApiExpiryTasks extends BSApiTasksBase {
 		}
 
 		$iExpiryId = property_exists( $oTaskData, 'id' ) ? (int)$oTaskData->id : 0;
+		if ( $iExpiryId ) {
+			$existingPageId = $this->retrieveArticleIdForExpiry( $iExpiryId );
+			if ( $existingPageId === null ) {
+				$oResult->message = $oResult->errors[] =
+					wfMessage( 'bs-expiry-unknown-page-msg' )->text();
+				return $oResult;
+			}
+			if ( $existingPageId !== (int)$oTitle->getArticleID() ) {
+				$existingTitle = Title::newFromID( $existingPageId );
+				if ( $existingTitle
+					&& !$this->userCanOnTitle( $existingTitle, [ 'expirearticle' ] )
+				) {
+					$this->dieWithPermissionError();
+				}
+			}
+		}
 		if ( !$iExpiryId ) {
 			$res = $dbr->select(
 				'bs_expiry',
@@ -286,15 +333,22 @@ class ApiExpiryTasks extends BSApiTasksBase {
 		$oResult = $this->makeStandardReturn();
 
 		// Check if there is a expiryId
-		$iExpiryId = (int)$oTaskData->expiryId;
-		$iArticleId = (int)$oTaskData->articleId;
+		$iExpiryId = (int)( $oTaskData->expiryId ?? 0 );
 		if ( !$iExpiryId ) {
 			$oResult->message = $oResult->errors[] =
 				wfMessage( 'bs-expiry-unexpire-unsuccess' )->text();
 			return $oResult;
 		}
-		if ( !$iArticleId ) {
-			$iArticleId = $this->retrieveArticleIdForExpiry( $iExpiryId );
+		// Never trust a page id from the request: use the page of the stored entry
+		$iArticleId = $this->retrieveArticleIdForExpiry( $iExpiryId );
+		if ( $iArticleId === null ) {
+			$oResult->message = $oResult->errors[] =
+				wfMessage( 'bs-expiry-unexpire-unsuccess' )->text();
+			return $oResult;
+		}
+		$oTitle = $iArticleId ? Title::newFromID( $iArticleId ) : null;
+		if ( $oTitle && !$this->userCanOnTitle( $oTitle, [ 'expiry-delete' ] ) ) {
+			$this->dieWithPermissionError();
 		}
 
 		// All ok, do the actual deletion
@@ -307,16 +361,13 @@ class ApiExpiryTasks extends BSApiTasksBase {
 			__METHOD__
 		);
 
-		if ( $iArticleId ) {
-			$oTitle = Title::newFromID( $iArticleId );
-			if ( $oTitle ) {
-				$this->updateCache( $oTitle, $this->getUser() );
-				$this->specialLogLogger->log(
-					$this->getUser(),
-					$oTitle,
-					SpecialLogLogger::LOC_ACTION_DELETE
-				);
-			}
+		if ( $oTitle ) {
+			$this->updateCache( $oTitle, $this->getUser() );
+			$this->specialLogLogger->log(
+				$this->getUser(),
+				$oTitle,
+				SpecialLogLogger::LOC_ACTION_DELETE
+			);
 		}
 
 		$oResult->success = true;
@@ -334,6 +385,24 @@ class ApiExpiryTasks extends BSApiTasksBase {
 			'changeDate' => [ 'expirearticle' ],
 			'deleteExpiry' => [ 'expiry-delete' ]
 		];
+	}
+
+	/**
+	 * The task data uses ids that BSApiTasksBase cannot map to a title, so the
+	 * per-page check of the base class does not run. Check here.
+	 *
+	 * @param Title $title
+	 * @param string[] $rights in addition to 'read'
+	 * @return bool
+	 */
+	private function userCanOnTitle( Title $title, array $rights ): bool {
+		$pm = $this->services->getPermissionManager();
+		foreach ( array_merge( [ 'read' ], $rights ) as $right ) {
+			if ( !$pm->userCan( $right, $this->getUser(), $title ) ) {
+				return false;
+			}
+		}
+		return true;
 	}
 
 	/**
